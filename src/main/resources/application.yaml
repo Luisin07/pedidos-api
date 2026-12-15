@@ -4,6 +4,8 @@ server:
 spring:
   application:
     name: pedidos-api
+  config:
+    import: optional:file:.env[.properties]
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/pedidos}
     username: ${DB_USER:pedidos}
@@ -14,6 +16,12 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+
+estoque:
+  api:
+    url: ${ESTOQUE_API_URL:http://localhost:8000}
+    token: ${ESTOQUE_API_TOKEN:}
+    timeout-segundos: 3
 
 management:
   endpoints:
