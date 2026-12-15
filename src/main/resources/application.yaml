@@ -1,3 +1,19 @@
 spring:
   application:
     name: pedidos-api
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/pedidos}
+    username: ${DB_USER:pedidos}
+    password: ${DB_PASSWORD:pedidos}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
