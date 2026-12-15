@@ -1,5 +1,6 @@
 package com.luisin.pedidos.domain;
 
+import com.luisin.pedidos.exception.RegraDeNegocioException;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -103,7 +104,26 @@ public class Pedido {
         this.pedidoEstoqueId = pedidoEstoqueId;
     }
 
-    // ===== BLOCO 4: datas_automaticas =====
+    // ===== BLOCO 4: mudancas_de_status (regras 3 e 4) =====
+    public void alterarStatus(StatusPedido novo) {
+        if (!status.podeMudarPara(novo)) {
+            throw new RegraDeNegocioException("Transição de status inválida: " + status + " → " + novo);
+        }
+        this.status = novo;
+    }
+
+    public void garantirQuePodeCancelar() {
+        if (status != StatusPedido.PENDENTE) {
+            throw new RegraDeNegocioException("Pedido " + status + " não pode ser cancelado");
+        }
+    }
+
+    public void cancelar() {
+        garantirQuePodeCancelar();
+        this.status = StatusPedido.CANCELADO;
+    }
+
+    // ===== BLOCO 5: datas_automaticas =====
     @PrePersist
     void aoCriar() {
         OffsetDateTime agora = OffsetDateTime.now();
@@ -116,7 +136,7 @@ public class Pedido {
         this.atualizadoEm = OffsetDateTime.now();
     }
 
-    // ===== BLOCO 5: getters =====
+    // ===== BLOCO 6: getters =====
     public Long getId() { return id; }
     public String getClienteNome() { return clienteNome; }
     public String getCep() { return cep; }
