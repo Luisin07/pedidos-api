@@ -17,6 +17,7 @@ import jakarta.persistence.Version;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -126,14 +127,14 @@ public class Pedido {
     // ===== BLOCO 5: datas_automaticas =====
     @PrePersist
     void aoCriar() {
-        OffsetDateTime agora = OffsetDateTime.now();
+        OffsetDateTime agora = OffsetDateTime.now().truncatedTo(ChronoUnit.MICROS);
         this.criadoEm = agora;
         this.atualizadoEm = agora;
     }
 
     @PreUpdate
     void aoAtualizar() {
-        this.atualizadoEm = OffsetDateTime.now();
+        this.atualizadoEm = OffsetDateTime.now().truncatedTo(ChronoUnit.MICROS);
     }
 
     // ===== BLOCO 6: getters =====
