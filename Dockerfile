@@ -1,4 +1,4 @@
-# Etapa 1: compila o projeto com o JDK completo
+# ===== BLOCO 1: build (JDK completo, compila e empacota) =====
 FROM eclipse-temurin:21-jdk AS build
 WORKDIR /app
 COPY .mvn/ .mvn/
@@ -7,7 +7,7 @@ RUN ./mvnw -q dependency:go-offline
 COPY src/ src/
 RUN ./mvnw -q package -DskipTests
 
-# Etapa 2: imagem final só com o necessário para rodar
+# ===== BLOCO 2: imagem_final (só JRE e o jar, sem root) =====
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 RUN useradd --system --uid 1001 app

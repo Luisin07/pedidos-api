@@ -1,4 +1,6 @@
 target/
 .git/
+.github/
 .vscode/
+.env
 *.md

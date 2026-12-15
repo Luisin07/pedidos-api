@@ -1,4 +1,5 @@
 services:
+  # ===== BLOCO 1: banco (healthcheck libera a API só quando pronto) =====
   postgres:
     image: postgres:16-alpine
     environment:
@@ -15,12 +16,17 @@ services:
       timeout: 3s
       retries: 10
 
+  # ===== BLOCO 2: api (Laravel roda fora, na máquina hospedeira) =====
   api:
     build: .
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-pedidos}
       DB_USER: ${DB_USER:-pedidos}
       DB_PASSWORD: ${DB_PASSWORD:-pedidos}
+      ESTOQUE_API_URL: ${ESTOQUE_API_URL_DOCKER:-http://host.docker.internal:8000}
+      ESTOQUE_API_TOKEN: ${ESTOQUE_API_TOKEN:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8080:8080"
     depends_on:
