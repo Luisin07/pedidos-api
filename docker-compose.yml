@@ -33,5 +33,21 @@ services:
       postgres:
         condition: service_healthy
 
+  # ===== BLOCO 3: localstack (SNS e SQS locais, versão fixa) =====
+  localstack:
+    image: localstack/localstack:4.14.0
+    environment:
+      SERVICES: sns,sqs
+      AWS_DEFAULT_REGION: us-east-1
+    ports:
+      - "4566:4566"
+    volumes:
+      - ./docker/localstack:/etc/localstack/init/ready.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sns list-subscriptions | grep -q vendas-pedidos"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
 volumes:
   pgdata:
