@@ -10,8 +10,9 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -20,6 +21,7 @@ services:
   api:
     build: .
     environment:
+      SPRING_PROFILES_ACTIVE: ${API_PROFILE:-default}
       DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-pedidos}
       DB_USER: ${DB_USER:-pedidos}
       DB_PASSWORD: ${DB_PASSWORD:-pedidos}
@@ -49,6 +51,24 @@ services:
       interval: 5s
       timeout: 10s
       retries: 20
+
+  # ===== BLOCO 4: vendas_worker (só com --profile completo) =====
+  vendas-worker:
+    profiles: ["completo"]
+    build: https://github.com/Luisin07/vendas-worker.git#main
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/vendas
+      DB_USER: ${DB_USER:-pedidos}
+      DB_PASSWORD: ${DB_PASSWORD:-pedidos}
+      AWS_ENDPOINT: http://localstack:4566
+      SQS_FILA_URL: http://localstack:4566/000000000000/vendas-pedidos
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
 
 volumes:
   pgdata:

@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  # ===== BLOCO 1: testes (25 testes, Postgres real via Testcontainers) =====
+  # ===== BLOCO 1: testes (Postgres real via Testcontainers) =====
   testes:
     name: Testes (mvn verify)
     runs-on: ubuntu-latest
@@ -21,30 +21,56 @@ jobs:
       - name: Rodar os testes
         run: ./mvnw -B verify
 
-  # ===== BLOCO 2: compose (sobe do zero numa máquina limpa) =====
+  # ===== BLOCO 2: compose_completo (pedido criado muda a receita) =====
   docker-compose:
     name: Docker Compose sobe do zero
     runs-on: ubuntu-latest
     needs: testes
+    env:
+      API_PROFILE: fake
     steps:
       - uses: actions/checkout@v4
 
-      - name: Subir banco e API
-        run: docker compose up -d --build
+      - name: Subir banco, LocalStack, API e worker
+        run: docker compose --profile completo up -d --build
 
-      - name: Esperar a API responder
+      - name: Esperar API e worker responderem
         run: |
-          for i in $(seq 1 40); do
-            if curl -fs localhost:8080/actuator/health | grep -q UP; then
-              echo "API no ar"
+          for porta in 8080 8081; do
+            for i in $(seq 1 40); do
+              if curl -fs localhost:$porta/actuator/health | grep -q UP; then
+                echo "Porta $porta no ar"
+                continue 2
+              fi
+              sleep 3
+            done
+            echo "Porta $porta não respondeu"
+            exit 1
+          done
+
+      - name: Criar pedido e conferir a receita do dia
+        run: |
+          curl -fs -X POST localhost:8080/api/pedidos \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: ci-1" \
+            -d '{"clienteNome":"CI","cep":"01310100","itens":[{"variacaoId":1,"quantidade":1}]}'
+          hoje=$(TZ=America/Sao_Paulo date +%F)
+          for i in $(seq 1 20); do
+            receita=$(curl -fs "localhost:8081/vendas/receita?data=$hoje" || true)
+            echo "$receita"
+            if echo "$receita" | grep -q '"receita":65.00,"pedidos":1'; then
               exit 0
             fi
-            sleep 3
+            sleep 2
           done
-          docker compose ps -a
-          docker compose logs api
           exit 1
+
+      - name: Mostrar logs se falhou
+        if: failure()
+        run: |
+          docker compose --profile completo ps -a
+          docker compose --profile completo logs api vendas-worker localstack
 
       - name: Derrubar tudo
         if: always()
-        run: docker compose down -v
+        run: docker compose --profile completo down -v
