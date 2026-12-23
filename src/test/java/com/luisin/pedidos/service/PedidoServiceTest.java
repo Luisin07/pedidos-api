@@ -3,6 +3,7 @@ package com.luisin.pedidos.service;
 import com.luisin.pedidos.client.EstoqueFreteClient;
 import com.luisin.pedidos.client.EstoqueFreteClient.ItemReservado;
 import com.luisin.pedidos.client.EstoqueFreteClient.PedidoEstoque;
+import com.luisin.pedidos.domain.OutboxEvento;
 import com.luisin.pedidos.domain.Pedido;
 import com.luisin.pedidos.domain.StatusPedido;
 import com.luisin.pedidos.dto.CriarPedidoRequest;
@@ -10,15 +11,17 @@ import com.luisin.pedidos.dto.PedidoResponse;
 import com.luisin.pedidos.exception.ApiException;
 import com.luisin.pedidos.exception.RegraDeNegocioException;
 import com.luisin.pedidos.repository.PedidoRepository;
+import com.luisin.pedidos.repository.ReservaEstoqueRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -50,8 +53,25 @@ class PedidoServiceTest {
     @Mock
     private TransactionTemplate transacao;
 
-    @InjectMocks
+    @Mock
+    private ReservaEstoqueRepository reservas;
+
+    @Mock
+    private OutboxService outbox;
+
     private PedidoService service;
+
+    @BeforeEach
+    void montarService() {
+        ReservaEstoqueService reservaService =
+                new ReservaEstoqueService(reservas, estoque, JsonMapper.builder().build());
+        service = new PedidoService(repository, estoque, transacao, reservaService, outbox);
+    }
+
+    private void transacaoExecuta() {
+        when(transacao.execute(any()))
+                .thenAnswer(chamada -> chamada.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
+    }
 
     private static final CriarPedidoRequest REQUISICAO = new CriarPedidoRequest(
             "Ana Souza",
@@ -69,6 +89,8 @@ class PedidoServiceTest {
         when(estoque.cotarFrete(anyString(), anyList())).thenReturn(new BigDecimal("16.60"));
         when(estoque.criarPedido(eq(chave), anyList())).thenReturn(pedidoNoLaravel(false));
         when(repository.saveAndFlush(any(Pedido.class))).thenAnswer(chamada -> chamada.getArgument(0));
+        when(reservas.confirmar(chave, 900L)).thenReturn(1);
+        transacaoExecuta();
 
         service.criar(chave, REQUISICAO);
 
@@ -91,6 +113,8 @@ class PedidoServiceTest {
         when(estoque.cotarFrete(eq("01310100"), anyList())).thenReturn(new BigDecimal("16.60"));
         when(estoque.criarPedido(eq("chave-1"), anyList())).thenReturn(pedidoNoLaravel(false));
         when(repository.saveAndFlush(any(Pedido.class))).thenAnswer(chamada -> chamada.getArgument(0));
+        when(reservas.confirmar("chave-1", 900L)).thenReturn(1);
+        transacaoExecuta();
 
         PedidoService.Resultado resultado = service.criar("chave-1", REQUISICAO);
 
@@ -98,6 +122,7 @@ class PedidoServiceTest {
         assertThat(resultado.pedido().subtotal()).isEqualByComparingTo("184.70");
         assertThat(resultado.pedido().total()).isEqualByComparingTo("201.30");
         assertThat(resultado.pedido().status()).isEqualTo(StatusPedido.PENDENTE);
+        verify(outbox).registrar(eq(OutboxEvento.Tipo.PEDIDO_CRIADO), any(Pedido.class));
     }
 
     @Test
@@ -157,10 +182,27 @@ class PedidoServiceTest {
         when(estoque.cotarFrete(anyString(), anyList())).thenReturn(new BigDecimal("16.60"));
         when(estoque.criarPedido(eq("chave-6"), anyList())).thenReturn(pedidoNoLaravel(false));
         when(repository.saveAndFlush(any(Pedido.class))).thenThrow(new IllegalStateException("banco fora do ar"));
+        when(reservas.iniciarCompensacao("chave-6", 900L)).thenReturn(1);
+        transacaoExecuta();
 
         assertThatThrownBy(() -> service.criar("chave-6", REQUISICAO))
                 .isInstanceOf(IllegalStateException.class);
         verify(estoque).cancelarPedido(900L);
+        verify(reservas).marcarCompensada("chave-6", 900L);
+    }
+
+    @Test
+    void falhaAoSalvarNaoCancelaSeReservaNaoEstaMaisAberta() {
+        when(repository.findByChaveIdempotencia("chave-8")).thenReturn(Optional.empty());
+        when(estoque.cotarFrete(anyString(), anyList())).thenReturn(new BigDecimal("16.60"));
+        when(estoque.criarPedido(eq("chave-8"), anyList())).thenReturn(pedidoNoLaravel(false));
+        when(repository.saveAndFlush(any(Pedido.class))).thenThrow(new IllegalStateException("banco fora do ar"));
+        when(reservas.iniciarCompensacao("chave-8", 900L)).thenReturn(0);
+        transacaoExecuta();
+
+        assertThatThrownBy(() -> service.criar("chave-8", REQUISICAO))
+                .isInstanceOf(IllegalStateException.class);
+        verify(estoque, never()).cancelarPedido(900L);
     }
 
     @Test
@@ -181,13 +223,13 @@ class PedidoServiceTest {
     void cancelarPendenteDevolveEstoqueEMarcaCancelado() {
         Pedido pedido = pedidoPendente();
         when(repository.findComItensById(1L)).thenReturn(Optional.of(pedido));
-        when(transacao.execute(any()))
-                .thenAnswer(chamada -> chamada.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
+        transacaoExecuta();
 
         PedidoResponse resposta = service.cancelar(1L);
 
         assertThat(resposta.status()).isEqualTo(StatusPedido.CANCELADO);
         verify(estoque).cancelarPedido(900L);
+        verify(outbox).registrar(OutboxEvento.Tipo.PEDIDO_CANCELADO, pedido);
     }
 
     @Test

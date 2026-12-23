@@ -4,15 +4,15 @@ import com.luisin.pedidos.client.EstoqueFreteClient;
 import com.luisin.pedidos.client.EstoqueFreteClient.ItemEstoque;
 import com.luisin.pedidos.client.EstoqueFreteClient.PedidoEstoque;
 import com.luisin.pedidos.domain.ItemPedido;
+import com.luisin.pedidos.domain.OutboxEvento;
 import com.luisin.pedidos.domain.Pedido;
+import com.luisin.pedidos.domain.ReservaEstoque;
 import com.luisin.pedidos.domain.StatusPedido;
 import com.luisin.pedidos.dto.CriarPedidoRequest;
 import com.luisin.pedidos.dto.PedidoResponse;
 import com.luisin.pedidos.dto.PedidoResumoResponse;
 import com.luisin.pedidos.exception.ApiException;
 import com.luisin.pedidos.repository.PedidoRepository;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -34,23 +34,27 @@ import java.util.stream.Collectors;
 public class PedidoService {
 
     // ===== BLOCO 1: dependencias =====
-    private static final Logger log = LoggerFactory.getLogger(PedidoService.class);
     private static final int TAMANHO_MAXIMO_CHAVE = 100;
 
     private final PedidoRepository repository;
     private final EstoqueFreteClient estoque;
     private final TransactionTemplate transacao;
+    private final ReservaEstoqueService reservas;
+    private final OutboxService outbox;
 
-    public PedidoService(PedidoRepository repository, EstoqueFreteClient estoque, TransactionTemplate transacao) {
+    public PedidoService(PedidoRepository repository, EstoqueFreteClient estoque, TransactionTemplate transacao,
+                         ReservaEstoqueService reservas, OutboxService outbox) {
         this.repository = repository;
         this.estoque = estoque;
         this.transacao = transacao;
+        this.reservas = reservas;
+        this.outbox = outbox;
     }
 
     public record Resultado(PedidoResponse pedido, boolean criado) {
     }
 
-    // ===== BLOCO 2: cria_pedido (sem transação: chama Laravel antes de salvar) =====
+    // ===== BLOCO 2: cria_pedido (reserva gravada, Laravel chamado, pedido salvo) =====
     public Resultado criar(String chaveIdempotencia, CriarPedidoRequest requisicao) {
         validarChave(chaveIdempotencia);
         String hash = calcularHash(requisicao);
@@ -65,9 +69,15 @@ public class PedidoService {
                 .toList();
 
         BigDecimal frete = estoque.cotarFrete(requisicao.cep(), itens);
+
+        if (reservas.abrir(chaveIdempotencia, hash, itens) == ReservaEstoque.Status.CONFIRMADA) {
+            return reaproveitar(buscarPorChave(chaveIdempotencia), hash);
+        }
+
         PedidoEstoque pedidoEstoque = estoque.criarPedido(chaveIdempotencia, itens);
 
         if (pedidoEstoque.cancelado()) {
+            reservas.encerrarCancelada(chaveIdempotencia, pedidoEstoque.id());
             throw ApiException.conflito(
                     "Idempotency-Key já usada em um pedido cancelado. Gere uma nova Idempotency-Key e envie o pedido novamente.");
         }
@@ -81,19 +91,26 @@ public class PedidoService {
         return salvarNovo(pedido, hash, pedidoEstoque.id());
     }
 
-    // ===== BLOCO 3: salva_ou_compensa (itens 5, 6 e 7) =====
+    // ===== BLOCO 3: salva_ou_compensa (pedido, evento e reserva juntos) =====
     private Resultado salvarNovo(Pedido pedido, String hash, Long pedidoEstoqueId) {
+        String chave = pedido.getChaveIdempotencia();
         try {
-            return new Resultado(PedidoResponse.de(repository.saveAndFlush(pedido)), true);
+            PedidoResponse resposta = transacao.execute(status -> {
+                Pedido salvo = repository.saveAndFlush(pedido);
+                outbox.registrar(OutboxEvento.Tipo.PEDIDO_CRIADO, salvo);
+                reservas.confirmar(chave, pedidoEstoqueId);
+                return PedidoResponse.de(salvo);
+            });
+            return new Resultado(resposta, true);
         } catch (DataIntegrityViolationException corrida) {
-            Optional<Pedido> vencedor = repository.findByChaveIdempotencia(pedido.getChaveIdempotencia());
+            Optional<Pedido> vencedor = repository.findByChaveIdempotencia(chave);
             if (vencedor.isPresent()) {
                 return reaproveitar(vencedor.get(), hash);
             }
-            compensar(pedidoEstoqueId);
+            reservas.compensar(chave, pedidoEstoqueId);
             throw corrida;
         } catch (RuntimeException falha) {
-            compensar(pedidoEstoqueId);
+            reservas.compensar(chave, pedidoEstoqueId);
             throw falha;
         }
     }
@@ -104,14 +121,6 @@ public class PedidoService {
                     "Idempotency-Key já usada com um pedido diferente. Gere uma nova Idempotency-Key para um novo pedido.");
         }
         return new Resultado(PedidoResponse.de(existente), false);
-    }
-
-    private void compensar(Long pedidoEstoqueId) {
-        try {
-            estoque.cancelarPedido(pedidoEstoqueId);
-        } catch (RuntimeException erro) {
-            log.error("Falha ao compensar pedido {} no estoque; devolução manual necessária", pedidoEstoqueId, erro);
-        }
     }
 
     // ===== BLOCO 4: consultas =====
@@ -138,7 +147,7 @@ public class PedidoService {
         return PedidoResponse.de(pedido);
     }
 
-    // ===== BLOCO 6: cancela (estoque devolvido antes de marcar) =====
+    // ===== BLOCO 6: cancela (estoque devolvido antes, evento junto do status) =====
     public PedidoResponse cancelar(Long id) {
         Pedido pedido = buscarEntidade(id);
         pedido.garantirQuePodeCancelar();
@@ -149,6 +158,7 @@ public class PedidoService {
             Pedido atual = buscarEntidade(id);
             atual.cancelar();
             repository.flush();
+            outbox.registrar(OutboxEvento.Tipo.PEDIDO_CANCELADO, atual);
             return PedidoResponse.de(atual);
         });
     }
@@ -157,6 +167,11 @@ public class PedidoService {
     private Pedido buscarEntidade(Long id) {
         return repository.findComItensById(id)
                 .orElseThrow(() -> ApiException.naoEncontrado("Pedido " + id + " não encontrado"));
+    }
+
+    private Pedido buscarPorChave(String chave) {
+        return repository.findByChaveIdempotencia(chave)
+                .orElseThrow(() -> ApiException.conflito("Esta Idempotency-Key já foi usada. Gere uma nova."));
     }
 
     private void validarChave(String chave) {
