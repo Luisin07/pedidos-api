@@ -25,6 +25,7 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-pedidos}
       ESTOQUE_API_URL: ${ESTOQUE_API_URL_DOCKER:-http://host.docker.internal:8000}
       ESTOQUE_API_TOKEN: ${ESTOQUE_API_TOKEN:-}
+      AWS_ENDPOINT: http://localstack:4566
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

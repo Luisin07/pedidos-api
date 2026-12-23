@@ -16,12 +16,21 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 2
 
 estoque:
   api:
     url: ${ESTOQUE_API_URL:http://localhost:8000}
     token: ${ESTOQUE_API_TOKEN:}
     timeout-segundos: 3
+
+aws:
+  endpoint: ${AWS_ENDPOINT:http://localhost:4566}
+  regiao: ${AWS_REGIAO:us-east-1}
+  topico-pedidos: ${SNS_TOPICO_PEDIDOS:arn:aws:sns:us-east-1:000000000000:pedidos-eventos}
 
 management:
   endpoints:
